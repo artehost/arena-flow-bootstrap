@@ -48,31 +48,18 @@ function parseCookies(content) {
     return arr
       .filter((c) => c && c.name && c.domain)
       .map((c) => {
-        const rawDomain = String(c.domain).trim();
-        const name = String(c.name);
-        const cookiePath = String(c.path ?? "/");
-        const isHostOnly =
-          name.startsWith("__Host-") ||
-          c.hostOnly === true ||
-          !rawDomain.startsWith(".");
-        const cleanHost = rawDomain.replace(/^\.+/, "");
-        const isSecure = name.startsWith("__Host-") || name.startsWith("__Secure-") || Boolean(c.secure);
         const cookie = {
-          name,
+          name: String(c.name),
           value: String(c.value ?? ""),
-          path: name.startsWith("__Host-") ? "/" : cookiePath,
-          secure: isSecure,
+          domain: String(c.domain),
+          path: String(c.path ?? "/"),
+          secure: Boolean(c.secure),
           httpOnly: Boolean(c.httpOnly),
         };
-        if (isHostOnly) {
-          cookie.url = `${isSecure ? "https" : "http"}://${cleanHost}${cookie.path}`;
-        } else {
-          cookie.domain = rawDomain;
-        }
         const ss = mapSameSite(c.sameSite);
         if (ss) cookie.sameSite = ss;
         const exp = c.expirationDate ?? c.expires;
-        if (typeof exp === "number" && exp > 0 && !c.session && exp !== -1) {
+        if (typeof exp === "number" && exp > 0 && !c.session) {
           cookie.expires = exp;
         }
         return cookie;
