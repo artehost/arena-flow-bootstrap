@@ -40,6 +40,13 @@ Penting: Di Arena.ai, hanya port yang bind ke **`0.0.0.0`** yang muncul sebagai 
    ```bash
    /home/user/tools/bin/launch-login-chrome.sh
    ```
+1b. **VERIFIKASI JENDELA — anti layar hitam (wajib sebelum melaporkan "layanan siap"):**
+   ```bash
+   xdotool search --onlyvisible --class chromium | head -1
+   ```
+   - **Kosong** → jalankan ulang `/home/user/tools/bin/launch-login-chrome.sh`, tunggu 2 dtk, ulangi. Masih kosong → `tail -20 /tmp/flow-chrome.log` lalu cek `/proc/loadavg` (tunggu bila load 1 menit ≥2 — chromium mudah OOM di RAM 2 GB).
+   - **Jangan pernah klaim "siap" sebelum perintah ini mengembalikan ID jendela.**
+   - Infobar `unsupported command-line flag: --no-sandbox` = **NORMAL di mode rootless** (chromium wajib flag itu di container tanpa root) — abaikan, jangan dihapus flag-nya.
 2. **Periksa `/home/user/uploads/`!**
    - **JIKA user melampirkan file cookies (`.json` atau `.txt`) bersamaan di pesan pertama**:
      Langsung suntikkan dan hapus file cookies tersebut, buat/buka proyek awal bila belum masuk proyek, lalu cek status:
@@ -70,6 +77,11 @@ Penting: Di Arena.ai, hanya port yang bind ke **`0.0.0.0`** yang muncul sebagai 
 
 2. **Saat User Login Manual Akun Baru di Remote Chrome & Ingin Menyimpan Cookies-nya**:
    - Jalankan `flow-cookie-export /home/user/flow-cookies-baru.json` (tidak pernah mencetak isi token ke stdout), lalu buka dengan `present_file` agar user bisa mengunduhnya ke Mac.
+
+3. **Bila setelah import `flow-cli status` MASIH menampilkan halaman login Google (minta password)** = cookies **DITOLAK** Google (kedaluwarsa / tidak lengkap) — **jangan** mengulang import:
+   - Minta user login **manual** lewat preview port `6080` (pastikan input noVNC sehat dulu — seksi **F**).
+   - Setelah user masuk, jalankan `flow-cookie-export /home/user/flow-cookies-baru.json` lalu `present_file` — user menyimpan cookies **baru** untuk pemakaian berikutnya.
+   - Laporkan penyebabnya ke user dengan jujur: file cookies lama sudah tidak berlaku, bukan kegagalan tool.
 
 ---
 
@@ -112,3 +124,32 @@ Penting: Di Arena.ai, hanya port yang bind ke **`0.0.0.0`** yang muncul sebagai 
 4. **Alur kerja:** brief → Flow (`start-frame` + motion prompt) → klip di `/home/user/flow-mcp-out/` → `whisperx` (word-timestamps) → Remotion (counter, pita diagonal, teks sinkron beat) → review.
 
 Lokasi komponen: proyek Remotion = `/home/user/remotion/` · venv WhisperX = `/home/user/tools/whisperx-venv/` (wrapper CLI: `/home/user/tools/bin/whisperx`).
+
+---
+
+## F. Troubleshooting NoVNC (Layar Hitam / Klik-Ketik Mati)
+
+### F1 — Layar hitam (preview terhubung tapi kosong)
+1. `pgrep -af "Xvfb|x11vnc|websockify"` — pastikan ketiganya hidup.
+2. `xdotool search --onlyvisible --class chromium | head -1` — **kosong** = Chrome belum jalan → jalankan `/home/user/tools/bin/launch-login-chrome.sh`, tunggu 2 dtk, ulangi. Masih kosong → `tail -20 /tmp/flow-chrome.log`.
+3. Bila `/proc/loadavg` (1 menit) ≥2 → tunggu dulu sampai turun, ulangi langkah2.
+
+### F2 — Klik/ketik tidak masuk (halaman tetap tampil/live)
+1. **Client:** panel ⚙ noVNC → pastikan **View only = OFF**; tutup panel, klik sekali di area **halaman** (bukan sidebar noVNC) untuk ambil fokus, lalu uji.
+2. **Server:** `pgrep -af x11vnc` → wajib **tanpa `-viewonly`**. Bila flag mencurigakan atau setelah restart masih mati:
+   ```bash
+   pkill x11vnc; sleep 1
+   export PATH="/home/user/tools/bin:$PATH"
+   x11vnc -display :99 -localhost -rfbport 5900 -forever -shared -nopw -xkb -noshm >/tmp/x11vnc.log 2>&1 &
+   ```
+   Lalu minta user refresh preview port `6080`.
+3. **Bukti input diterima X** — agent **IZIN** mengirim klik/keyboard via `xdotool` ke jendela Chromium untuk verifikasi ini (**DILARANG** mengetik/mengirim password user — password hanya diketik user sendiri):
+   ```bash
+   W=$(xdotool search --onlyvisible --class chromium | head -1)
+   xdotool windowactivate --sync "$W"
+   xdotool key Escape        # bubble "Restore pages?" harus ikut tertutup
+   ```
+4. Bila langkah3 berhasil (X menerima input) tetapi klik user **tetap mati** di preview → gangguannya di jalur **preview Arena**, bukan VNC — laporkan apa adanya ke user; **jangan** melakukan restart membabi buta berulang kali.
+
+### F3 — Infobar `--no-sandbox`
+Peringatan `You are using an unsupported command-line flag: --no-sandbox` **normal di mode rootless** (chromium tidak bisa start tanpa flag itu di container tanpa root). Abaikan; **jangan** menghapus flag-nya. (Bubble "Restore pages?" sudah dihilangkan otomatis oleh `launch-login-chrome.sh` v1.2.1.)

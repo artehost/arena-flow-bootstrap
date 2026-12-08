@@ -33,6 +33,8 @@ setsid "$CHROME_BIN" \
   "--remote-debugging-port=${CDP_PORT}" \
   --no-first-run \
   --no-default-browser-check \
+  --hide-crash-restore-bubble \
+  --disable-session-crashed-bubble \
   --disable-dev-shm-usage \
   --disable-gpu \
   --window-position=0,0 \
