@@ -28,9 +28,13 @@ Penting: Di Arena.ai, hanya port yang bind ke **`0.0.0.0`** yang muncul sebagai 
 4. **Live Preview #2 — Flow Studio (`0.0.0.0:8787`)**:
    - `name`: `Flow Studio`
    - `command`: `export PATH="/home/user/tools/bin:/usr/local/bin:$PATH" && export LD_LIBRARY_PATH="/home/user/tools/lib:/usr/local/lib" && export DISPLAY=":99" && node /home/user/flow-mcp/dist/studio.js`
+5. **Chromium Flow CDP (`127.0.0.1:9333`)**:
+   - `name`: `Flow Chrome`
+   - `command`: `export DISPLAY=":99" && chromium --user-data-dir=/home/user/.flow-mcp/chrome-profile --remote-debugging-port=9333 --no-first-run --no-default-browser-check --disable-dev-shm-usage --disable-gpu --window-position=0,0 --window-size=1920,1080 "https://flow.google.com/?hl=en"`
+   - Catatan (per 6 Des 2026): `google-chrome` tidak ada di container — install deb-nya OOM di RAM 2 GB. Pakai **`chromium`**; `FLOW_MCP_CHROME=/usr/bin/chromium` sudah diset di `mcp-config.json` dan `chrome.ts` otomatis mendeteksinya.
 
 ### Langkah 3 — Buka Chrome Murni di `:99` & Cek Apakah User Sekaligus Melampirkan File Cookies
-1. Jalankan:
+1. Jalankan (script otomatis memilih `google-chrome`/`chromium` + mengekspor `FLOW_MCP_CHROME`):
    ```bash
    /home/user/tools/bin/launch-login-chrome.sh
    ```
@@ -79,3 +83,30 @@ Penting: Di Arena.ai, hanya port yang bind ke **`0.0.0.0`** yang muncul sebagai 
 
 1. Jalankan `/home/user/flow-mcp/start-services.sh` via `bash`.
 2. Periksa proses hidup (`ps aux`, `ss -tlnp`), nyalakan ulang layanan yang mati lewat `start_process` (`0.0.0.0:8787` dan `0.0.0.0:6080`), serta jalankan `/home/user/tools/bin/launch-login-chrome.sh` jika Chrome belum aktif.
+
+---
+
+## E. Pipeline AI-Video + Remotion (Opsional)
+
+**Kapan dijalankan:** brief memakai jalur *foto/gambar arsip → image-to-video (Flow) → komposit kinetic type (Remotion) + sinkron per kata (WhisperX)*. Jalur code-drawn (lemo-opuscar) **tidak** membutuhkan langkah ini — lewati seksi ini.
+
+1. **Install idempoten** (boleh diulang kapan saja; lewati bila komponen sudah terpasang; `timeout: 900`):
+   ```bash
+   bash /home/user/arena-flow-bootstrap/bootstrap.sh --with-pipeline
+   ```
+   Atau satu per satu: `--with-remotion` / `--with-whisperx`.
+
+2. **Verifikasi:**
+   ```bash
+   npx --prefix /home/user/remotion remotion versions
+   whisperx --help >/dev/null && echo OK
+   ```
+
+3. **Aturan main di kotak RAM 2 GB:**
+   - Render Remotion selalu: `cd /home/user/remotion && npx remotion render src/index.js Main out/clip.mp4 --concurrency=1 --image-format=jpeg`
+   - Render pertama mengunduh Chrome Headless Shell (~150 MB, sekali saja, butuh jaringan).
+   - WhisperX mengunduh model alignment saat pertama dipakai; torch sudah dikunci **CPU-only** (jangan hapus index `download.pytorch.org/whl/cpu`).
+
+4. **Alur kerja:** brief → Flow (`start-frame` + motion prompt) → klip di `/home/user/flow-mcp-out/` → `whisperx` (word-timestamps) → Remotion (counter, pita diagonal, teks sinkron beat) → review.
+
+Lokasi komponen: proyek Remotion = `/home/user/remotion/` · venv WhisperX = `/home/user/tools/whisperx-venv/` (wrapper CLI: `/home/user/tools/bin/whisperx`).

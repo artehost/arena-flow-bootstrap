@@ -14,7 +14,7 @@ Paket bootstrap otomatis **end-to-end** untuk menjalankan ekosistem penuh **Goog
 Upload/push isi folder ini ke repository GitHub Anda, lalu pada sesi Arena.ai baru cukup kirim prompt:
 
 ```text
-Clone https://github.com/USERNAME_ANDA/arena-flow-bootstrap.git ke /home/user/arena-flow-bootstrap, baca AGENT-BOOTSTRAP.md, dan jalankan seluruh setup otomatisnya sampai Live Preview siap.
+Clone https://github.com/artehost/arena-flow-bootstrap.git ke /home/user/arena-flow-bootstrap, baca AGENT-BOOTSTRAP.md, dan jalankan seluruh setup otomatisnya sampai Live Preview siap.
 ```
 
 ### Opsi B — Via Upload File `arena-flow-starter-kit.zip` (Tanpa GitHub)

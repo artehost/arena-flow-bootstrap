@@ -11,13 +11,24 @@
 # ==============================================================================
 set -euo pipefail
 
+# Komponen opsional (jalur AI-Video + Remotion): --with-remotion | --with-whisperx | --with-pipeline
+WITH_REMOTION=0; WITH_WHISPERX=0; WITH_PIPELINE=0
+for _arg in "$@"; do
+  case "$_arg" in
+    --with-remotion) WITH_REMOTION=1 ;;
+    --with-whisperx) WITH_WHISPERX=1 ;;
+    --with-pipeline) WITH_PIPELINE=1 ;;
+    *) echo "Flag tidak dikenal: $_arg (pakai: --with-remotion | --with-whisperx | --with-pipeline)" >&2; exit 1 ;;
+  esac
+done
+
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NODE_VER="v22.23.5"
 NODE_DIR="/home/user/tools/node-${NODE_VER}-linux-x64"
 
 mkdir -p /home/user/tools/bin /home/user/tools/lib /home/user/flow-mcp-out /home/user/skills /home/user/.flow-mcp/tool-recipes
 
-echo "[1/8] Memeriksa paket sistem (FFmpeg, Xvfb, x11vnc, noVNC, zbar, unzip)..."
+echo "[1/9] Memeriksa paket sistem (FFmpeg, Xvfb, x11vnc, noVNC, zbar, unzip)..."
 NEED_APT=()
 command -v ffmpeg >/dev/null 2>&1     || NEED_APT+=(ffmpeg)
 command -v Xvfb >/dev/null 2>&1       || NEED_APT+=(xvfb)
@@ -31,7 +42,7 @@ if [ "${#NEED_APT[@]}" -gt 0 ]; then
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${NEED_APT[@]}"
 fi
 
-echo "[2/8] Memasang & mengaktifkan Node.js ${NODE_VER}..."
+echo "[2/9] Memasang & mengaktifkan Node.js ${NODE_VER}..."
 if [ ! -x "${NODE_DIR}/bin/node" ]; then
   curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-linux-x64.tar.xz" -o /tmp/node22.tar.xz
   tar -xJf /tmp/node22.tar.xz -C /home/user/tools
@@ -43,15 +54,18 @@ for b in node npm npx corepack; do
 done
 export PATH="/home/user/tools/bin:/usr/local/bin:$PATH"
 
-echo "[3/8] Memeriksa Google Chrome..."
-if ! command -v google-chrome >/dev/null 2>&1; then
-  curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o /tmp/chrome.deb
+echo "[3/9] Memeriksa Chrome/Chromium..."
+if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
   sudo apt-get update -qq
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/chrome.deb
-  rm -f /tmp/chrome.deb
+  # chromium dulu: deb Google sering OOM saat ekstrak liboptimization_guide di RAM 2 GB
+  if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium; then
+    curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o /tmp/chrome.deb
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/chrome.deb
+    rm -f /tmp/chrome.deb
+  fi
 fi
 
-echo "[4/8] Memasang Whisper (prebuilt Linux x64 instan)..."
+echo "[4/9] Memasang Whisper (prebuilt Linux x64 instan)..."
 if [ -f "${KIT_DIR}/prebuilt/linux-x64/bin/whisper-cli.bin" ] && [ "$(uname -m)" = "x86_64" ]; then
   cp -f "${KIT_DIR}/prebuilt/linux-x64/bin/whisper-cli.bin" /home/user/tools/bin/whisper-cli.bin
   cp -f "${KIT_DIR}/prebuilt/linux-x64/bin/whisper-vad-speech-segments.bin" /home/user/tools/bin/whisper-vad-speech-segments.bin
@@ -98,7 +112,7 @@ chmod +x /home/user/tools/bin/whisper-cli /home/user/tools/bin/whisper-vad-speec
 sudo ln -sf /home/user/tools/bin/whisper-cli /usr/local/bin/whisper-cli
 sudo ln -sf /home/user/tools/bin/whisper-vad-speech-segments /usr/local/bin/whisper-vad-speech-segments
 
-echo "[5/8] Menyiapkan GTAI-1/flow-mcp + Auto-Patch Arena Sandbox..."
+echo "[5/9] Menyiapkan GTAI-1/flow-mcp + Auto-Patch Arena Sandbox..."
 if [ ! -d /home/user/flow-mcp/.git ]; then
   rm -rf /home/user/flow-mcp
   git clone --depth 1 https://github.com/GTAI-1/flow-mcp.git /home/user/flow-mcp
@@ -113,7 +127,7 @@ fi
 (cd /home/user/flow-mcp && npm run build)
 rm -rf /home/user/flow-mcp/compiled && cp -r /home/user/flow-mcp/dist /home/user/flow-mcp/compiled
 
-echo "[6/8] Menyiapkan Sidecar flow-tools-mcp..."
+echo "[6/9] Menyiapkan Sidecar flow-tools-mcp..."
 mkdir -p /home/user/flow-tools-mcp
 cp -r "${KIT_DIR}/flow-tools-mcp/"* /home/user/flow-tools-mcp/
 if [ ! -d /home/user/flow-tools-mcp/node_modules ]; then
@@ -122,7 +136,7 @@ fi
 (cd /home/user/flow-tools-mcp && npm run build)
 rm -rf /home/user/flow-tools-mcp/compiled && cp -r /home/user/flow-tools-mcp/dist /home/user/flow-tools-mcp/compiled
 
-echo "[7/8] Memasang CLI Bridges, noVNC Web UI, Skills, Recipes & MCP Config..."
+echo "[7/9] Memasang CLI Bridges, noVNC Web UI, Skills, Recipes & MCP Config..."
 for s in flow-cli flow-tools-cli flow-cookie-import flow-cookie-export flow-scan-qr launch-login-chrome.sh; do
   cp -f "${KIT_DIR}/scripts/${s}" "/home/user/tools/bin/${s}"
   chmod +x "/home/user/tools/bin/${s}"
@@ -149,7 +163,7 @@ if [ -n "${GEMINI_API_KEY:-}" ]; then
   chmod 600 /home/user/.flow-mcp/gemini-key
 fi
 
-echo "[8/8] Menyimpan variabel lingkungan ke ~/.bashrc & ~/.profile..."
+echo "[8/9] Menyimpan variabel lingkungan ke ~/.bashrc & ~/.profile..."
 for rc in /home/user/.bashrc /home/user/.profile; do
   touch "$rc"
   grep -q "tools/bin" "$rc" || cat >> "$rc" <<'EOF'
@@ -162,11 +176,84 @@ export FLOW_MCP_OUTPUT="/home/user/flow-mcp-out"
 EOF
 done
 
+echo "[9/9] Komponen opsional pipeline AI-Video (Remotion + WhisperX)..."
+if [ "$WITH_REMOTION" = "1" ] || [ "$WITH_PIPELINE" = "1" ]; then
+  REMOTION_DIR="/home/user/remotion"
+  if [ ! -f "${REMOTION_DIR}/package.json" ]; then
+    mkdir -p "${REMOTION_DIR}/src" "${REMOTION_DIR}/public"
+    cat > "${REMOTION_DIR}/package.json" <<'EOF'
+{
+  "name": "arena-remotion",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "studio": "remotion studio", "render": "remotion render" },
+  "dependencies": {
+    "@remotion/cli": "^4.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.0"
+  }
+}
+EOF
+    cat > "${REMOTION_DIR}/src/index.js" <<'EOF'
+import { registerRoot } from "remotion";
+import { RemotionRoot } from "./Root";
+registerRoot(RemotionRoot);
+EOF
+    cat > "${REMOTION_DIR}/src/Root.js" <<'EOF'
+import React from "react";
+import { Composition } from "remotion";
+import { Main } from "./Main";
+export const RemotionRoot = () => (
+  <Composition id="Main" component={Main} durationInFrames={600} fps={30} width={1920} height={1080} />
+);
+EOF
+    cat > "${REMOTION_DIR}/src/Main.js" <<'EOF'
+import React from "react";
+import { AbsoluteFill, Text } from "remotion";
+export const Main = () => (
+  <AbsoluteFill style={{ backgroundColor: "#111111", justifyContent: "center", alignItems: "center" }}>
+    <Text style={{ color: "#EFECE1", fontFamily: "sans-serif", fontSize: 96, fontWeight: 800 }}>
+      REMOTION OK
+    </Text>
+  </AbsoluteFill>
+);
+EOF
+  fi
+  if [ ! -d "${REMOTION_DIR}/node_modules" ]; then
+    (cd "${REMOTION_DIR}" && npm install --no-audit --no-fund)
+  fi
+  echo "  Remotion : $(cd "${REMOTION_DIR}" && npx remotion versions 2>/dev/null | head -n1)"
+else
+  echo "  Remotion : DILEWATI (tanpa --with-remotion / --with-pipeline)"
+fi
+
+if [ "$WITH_WHISPERX" = "1" ] || [ "$WITH_PIPELINE" = "1" ]; then
+  WX_VENV="/home/user/tools/whisperx-venv"
+  if [ ! -x "${WX_VENV}/bin/whisperx" ]; then
+    # TMPDIR ke disk besar: /tmp (tmpfs ~1 GB) penuh saat ekstrak wheel torch (Errno 28)
+    mkdir -p /home/user/.pip-tmp
+    export TMPDIR="/home/user/.pip-tmp"
+    python3 -m venv "${WX_VENV}"
+    "${WX_VENV}/bin/pip" install -q -U pip
+    "${WX_VENV}/bin/pip" install -q --no-cache-dir torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+    "${WX_VENV}/bin/pip" install -q --no-cache-dir whisperx
+    unset TMPDIR
+  fi
+  ln -sf "${WX_VENV}/bin/whisperx" /home/user/tools/bin/whisperx
+  sudo ln -sf "${WX_VENV}/bin/whisperx" /usr/local/bin/whisperx 2>/dev/null || true
+  if whisperx --help >/dev/null 2>&1; then echo "  WhisperX : OK"; else echo "  WhisperX : terpasang (verifikasi --help gagal, cek manual)"; fi
+else
+  echo "  WhisperX : DILEWATI (tanpa --with-whisperx / --with-pipeline)"
+fi
+
 echo "=============================================================================="
 echo "BOOTSTRAP SELESAI!"
 echo "  Node      : $(node -v)"
 echo "  FFmpeg    : $(ffmpeg -version | head -n1 | awk '{print $3}')"
-echo "  Chrome    : $(google-chrome --version)"
+echo "  Chrome    : $(google-chrome --version 2>/dev/null || chromium --version 2>/dev/null || echo 'chromium (via AGENT-BOOTSTRAP)')"
 echo "  Whisper   : $(whisper-cli --help 2>&1 | grep -m1 'usage:')"
 echo "  Tools CLI : flow-cli (22 tools) + flow-tools-cli (9 tools)"
+echo "  Remotion  : $([ -d /home/user/remotion/node_modules ] && echo terpasang || echo 'opsional (--with-remotion)')"
+echo "  WhisperX  : $([ -x /home/user/tools/bin/whisperx ] && echo terpasang || echo 'opsional (--with-whisperx)')"
 echo "=============================================================================="

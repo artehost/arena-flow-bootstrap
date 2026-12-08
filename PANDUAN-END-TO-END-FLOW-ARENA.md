@@ -74,7 +74,7 @@ Setiap kali bootstrap dijalankan di sesi baru, sistem membangun **5 lapisan teri
    cd arena-flow-bootstrap
    git init && git add . && git commit -m "Initial Arena.ai Google Flow bootstrap"
    git branch -M main
-   git remote add origin https://github.com/USERNAME_ANDA/arena-flow-bootstrap.git
+   git remote add origin https://github.com/artehost/arena-flow-bootstrap.git
    git push -u origin main
    ```
    > **PENTING**: **Jangan pernah** memasukkan file `flow-cookies*.json` ke dalam repo GitHub. Simpan file cookies khusus di folder pribadi Mac Anda.
@@ -96,7 +96,7 @@ Ekstrak arena-flow-starter-kit.zip dari /home/user/uploads ke /home/user, lalu b
 Lampirkan **1 file cookies** (**`flow-akun-1.json`**) di pesan pertama, lalu kirim prompt ini:
 
 ```text
-Clone https://github.com/USERNAME_ANDA/arena-flow-bootstrap.git ke /home/user/arena-flow-bootstrap, lalu baca dan jalankan seluruh instruksi di /home/user/arena-flow-bootstrap/AGENT-BOOTSTRAP.md (termasuk import cookies yang saya lampirkan dengan --shred) sampai siap pakai.
+Clone https://github.com/artehost/arena-flow-bootstrap.git ke /home/user/arena-flow-bootstrap, lalu baca dan jalankan seluruh instruksi di /home/user/arena-flow-bootstrap/AGENT-BOOTSTRAP.md (termasuk import cookies yang saya lampirkan dengan --shred) sampai siap pakai.
 ```
 
 > *Hasilnya:* Dalam ~1 menit, Agent menginstal seluruh engine, menyalakan **Flow Studio (`8787`)** & **Remote Chrome (`6080`)**, menyuntikkan cookies akun Anda, menghapus bersih file upload cookies (`--shred`), membuka proyek Flow, dan melaporkan sisa kredit siap pakai!
