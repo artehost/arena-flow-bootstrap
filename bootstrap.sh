@@ -11,6 +11,12 @@
 # ==============================================================================
 set -euo pipefail
 
+# Mode ROOTLESS: bila sudo tidak tersedia (minta password / tidak ada), semua
+# paket sistem diunduh tanpa root (apt-get download + dpkg -x) ke sysroot.
+ROOTLESS=0
+if [ "${FORCE_ROOTLESS:-0}" = "1" ]; then ROOTLESS=1
+elif ! sudo -n true >/dev/null 2>&1; then ROOTLESS=1; fi
+
 # Komponen opsional (jalur AI-Video + Remotion): --with-remotion | --with-whisperx | --with-pipeline
 WITH_REMOTION=0; WITH_WHISPERX=0; WITH_PIPELINE=0
 for _arg in "$@"; do
@@ -23,23 +29,102 @@ for _arg in "$@"; do
 done
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SYSROOT="/home/user/tools/sysroot"
+APT_LISTS="/home/user/.apt/lists"
 NODE_VER="v22.23.5"
 NODE_DIR="/home/user/tools/node-${NODE_VER}-linux-x64"
 
+rootless_install() {
+  # $@ = daftar paket top-level; unduh + ekstrak rekursif ke sysroot (idempoten per paket)
+  local need=() p
+  for p in "$@"; do [ -f "${SYSROOT}/.have-${p}" ] || need+=("$p"); done
+  [ "${#need[@]}" -eq 0 ] && return 0
+  echo "  [rootless] mengunduh ${need[*]} (+dependensi) tanpa sudo..."
+  mkdir -p "${APT_LISTS}/partial" "${SYSROOT}/.deb"
+  apt-get -o Dir::State::Lists="${APT_LISTS}" update -qq 2>/dev/null || true
+  local deps
+  deps="$(apt-cache -o Dir::State::Lists="${APT_LISTS}" depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances "${need[@]}" 2>/dev/null | grep -E '^[a-z0-9][a-z0-9.+-]*$' | sort -u || true)"
+  [ -n "${deps}" ] || deps="${need[*]}"
+  ( cd "${SYSROOT}/.deb" && apt-get -o Dir::State::Lists="${APT_LISTS}" download ${deps} >/dev/null 2>&1 )
+  local debs=( "${SYSROOT}/.deb"/*.deb )
+  [ "${#debs[@]}" -gt 0 ] || { echo "  [rootless] GAGAL: tidak ada .deb terunduh" >&2; return 1; }
+  local f
+  for f in "${debs[@]}"; do dpkg -x "$f" "${SYSROOT}"; done
+  rm -f "${debs[@]}"
+  for p in "${need[@]}"; do touch "${SYSROOT}/.have-${p}"; done
+}
+
+rootless_wrapper() {
+  # $1=nama wrapper  $2=path relatif di sysroot  $3=argumen tambahan (opsional)
+  local name="$1" rel="$2" extra="${3:-}"
+  command -v "$name" >/dev/null 2>&1 && return 0
+  [ -x "/home/user/tools/bin/${name}" ] && return 0
+  if [ ! -e "${SYSROOT}/${rel}" ]; then
+    # fallback lokasi bin chromium di Debian
+    if [ -e "${SYSROOT}/usr/lib/chromium/chromium" ]; then rel="usr/lib/chromium/chromium"
+    else echo "  [rootless] ${rel} tidak ada di sysroot — lewati ${name}" >&2; return 1; fi
+  fi
+  cat > "/home/user/tools/bin/${name}" <<WREOF
+#!/usr/bin/env bash
+export LD_LIBRARY_PATH="${SYSROOT}/usr/lib/x86_64-linux-gnu:${SYSROOT}/usr/lib:${SYSROOT}/lib/x86_64-linux-gnu:${SYSROOT}/usr/lib64:${SYSROOT}/usr/lib/x86_64-linux-gnu/dri:${SYSROOT}/usr/lib/x86_64-linux-gnu/pulseaudio:\${LD_LIBRARY_PATH:-}"
+export PYTHONPATH="${SYSROOT}/usr/lib/python3/dist-packages:\${PYTHONPATH:-}"
+export XKB_CONFIG_ROOT="\${XKB_CONFIG_ROOT:-${SYSROOT}/usr/share/X11/xkb}"
+[ -f "${SYSROOT}/etc/fonts-local.conf" ] && export FONTCONFIG_FILE="\${FONTCONFIG_FILE:-${SYSROOT}/etc/fonts-local.conf}"
+exec "${SYSROOT}/${rel}" "\$@" ${extra}
+WREOF
+  chmod +x "/home/user/tools/bin/${name}"
+}
+
+rootless_fonts_conf() {
+  [ -d "${SYSROOT}/usr/share/fonts" ] || return 0
+  cat > "${SYSROOT}/etc/fonts-local.conf" <<'FEOF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>/home/user/tools/sysroot/usr/share/fonts</dir>
+  <dir>/usr/share/fonts</dir>
+  <cachedir>/home/user/.cache/fontconfig</cachedir>
+  <include ignore_missing="yes">/home/user/tools/sysroot/etc/fonts/conf.d</include>
+</fontconfig>
+FEOF
+}
+
 mkdir -p /home/user/tools/bin /home/user/tools/lib /home/user/flow-mcp-out /home/user/skills /home/user/.flow-mcp/tool-recipes
+export PATH="/home/user/tools/bin:/usr/local/bin:$PATH"
 
 echo "[1/9] Memeriksa paket sistem (FFmpeg, Xvfb, x11vnc, noVNC, zbar, unzip)..."
-NEED_APT=()
-command -v ffmpeg >/dev/null 2>&1     || NEED_APT+=(ffmpeg)
-command -v Xvfb >/dev/null 2>&1       || NEED_APT+=(xvfb)
-command -v x11vnc >/dev/null 2>&1     || NEED_APT+=(x11vnc)
-command -v websockify >/dev/null 2>&1 || NEED_APT+=(novnc websockify)
-command -v zbarimg >/dev/null 2>&1    || NEED_APT+=(zbar-tools)
-command -v unzip >/dev/null 2>&1      || NEED_APT+=(unzip)
-
-if [ "${#NEED_APT[@]}" -gt 0 ]; then
-  sudo apt-get update -qq
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${NEED_APT[@]}"
+if [ "$ROOTLESS" = "1" ]; then
+  echo "      Mode ROOTLESS (tanpa sudo) -> sysroot ${SYSROOT}"
+  R_PKGS=()
+  command -v ffmpeg >/dev/null 2>&1 || R_PKGS+=(ffmpeg)
+  command -v Xvfb >/dev/null 2>&1 || R_PKGS+=(xvfb)
+  command -v x11vnc >/dev/null 2>&1 || R_PKGS+=(x11vnc)
+  command -v websockify >/dev/null 2>&1 || R_PKGS+=(websockify)
+  command -v zbarimg >/dev/null 2>&1 || R_PKGS+=(zbar-tools)
+  command -v unzip >/dev/null 2>&1 || R_PKGS+=(unzip)
+  [ -d /usr/share/novnc ] || R_PKGS+=(novnc)
+  [ -d /usr/share/fonts ] || R_PKGS+=(fontconfig fonts-dejavu-core fonts-liberation)
+  if [ "${#R_PKGS[@]}" -gt 0 ]; then rootless_install "${R_PKGS[@]}"; fi
+  rootless_wrapper ffmpeg usr/bin/ffmpeg
+  rootless_wrapper ffprobe usr/bin/ffprobe
+  rootless_wrapper Xvfb usr/bin/Xvfb
+  rootless_wrapper x11vnc usr/bin/x11vnc
+  rootless_wrapper websockify usr/bin/websockify
+  rootless_wrapper zbarimg usr/bin/zbarimg
+  rootless_wrapper unzip usr/bin/unzip
+  rootless_fonts_conf
+else
+  NEED_APT=()
+  command -v ffmpeg >/dev/null 2>&1     || NEED_APT+=(ffmpeg)
+  command -v Xvfb >/dev/null 2>&1       || NEED_APT+=(xvfb)
+  command -v x11vnc >/dev/null 2>&1     || NEED_APT+=(x11vnc)
+  command -v websockify >/dev/null 2>&1 || NEED_APT+=(novnc websockify)
+  command -v zbarimg >/dev/null 2>&1    || NEED_APT+=(zbar-tools)
+  command -v unzip >/dev/null 2>&1      || NEED_APT+=(unzip)
+  if [ "${#NEED_APT[@]}" -gt 0 ]; then
+    sudo apt-get update -qq
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${NEED_APT[@]}"
+  fi
 fi
 
 echo "[2/9] Memasang & mengaktifkan Node.js ${NODE_VER}..."
@@ -50,18 +135,25 @@ if [ ! -x "${NODE_DIR}/bin/node" ]; then
 fi
 for b in node npm npx corepack; do
   ln -sf "${NODE_DIR}/bin/${b}" "/home/user/tools/bin/${b}"
-  sudo ln -sf "${NODE_DIR}/bin/${b}" "/usr/local/bin/${b}"
+  [ "$ROOTLESS" = "1" ] || sudo ln -sf "${NODE_DIR}/bin/${b}" "/usr/local/bin/${b}"
 done
 export PATH="/home/user/tools/bin:/usr/local/bin:$PATH"
 
 echo "[3/9] Memeriksa Chrome/Chromium..."
 if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
-  sudo apt-get update -qq
-  # chromium dulu: deb Google sering OOM saat ekstrak liboptimization_guide di RAM 2 GB
-  if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium; then
-    curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o /tmp/chrome.deb
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/chrome.deb
-    rm -f /tmp/chrome.deb
+  if [ "$ROOTLESS" = "1" ]; then
+    echo "      [rootless] mengunduh chromium (+dependensi, bisa ~1-2 GB)..."
+    rootless_install chromium
+    rootless_wrapper chromium usr/lib/chromium/chromium --no-sandbox
+    rootless_fonts_conf
+  else
+    sudo apt-get update -qq
+    # chromium dulu: deb Google sering OOM saat ekstrak liboptimization_guide di RAM 2 GB
+    if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium; then
+      curl -fsSL https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb -o /tmp/chrome.deb
+      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/chrome.deb
+      rm -f /tmp/chrome.deb
+    fi
   fi
 fi
 
@@ -81,10 +173,13 @@ if [ -f "${KIT_DIR}/prebuilt/linux-x64/bin/whisper-cli.bin" ] && [ "$(uname -m)"
   ln -sf libggml-cpu.so.1.1.0 /home/user/tools/lib/libggml-cpu.so.1
   ln -sf libggml-cpu.so.1 /home/user/tools/lib/libggml-cpu.so
 
-  sudo cp -Pf /home/user/tools/lib/*.so* /usr/local/lib/
-  echo "/home/user/tools/lib" | sudo tee /etc/ld.so.conf.d/whisper-tools.conf >/dev/null
-  sudo ldconfig
+  if [ "$ROOTLESS" = "0" ]; then
+    sudo cp -Pf /home/user/tools/lib/*.so* /usr/local/lib/
+    echo "/home/user/tools/lib" | sudo tee /etc/ld.so.conf.d/whisper-tools.conf >/dev/null
+    sudo ldconfig
+  fi
 else
+  [ "$ROOTLESS" = "1" ] && { echo "Prebuilt tidak cocok & mode rootless — tidak bisa kompilasi. Hentikan." >&2; exit 1; }
   echo "Prebuilt tidak cocok untuk arsitektur ini; mengompilasi whisper.cpp dari source..."
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake build-essential
   git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git /tmp/whisper.cpp
@@ -109,8 +204,10 @@ export LD_LIBRARY_PATH="/home/user/tools/lib:/usr/local/lib:${LD_LIBRARY_PATH:-}
 exec /home/user/tools/bin/whisper-vad-speech-segments.bin "$@"
 EOF
 chmod +x /home/user/tools/bin/whisper-cli /home/user/tools/bin/whisper-vad-speech-segments
-sudo ln -sf /home/user/tools/bin/whisper-cli /usr/local/bin/whisper-cli
-sudo ln -sf /home/user/tools/bin/whisper-vad-speech-segments /usr/local/bin/whisper-vad-speech-segments
+if [ "$ROOTLESS" = "0" ]; then
+  sudo ln -sf /home/user/tools/bin/whisper-cli /usr/local/bin/whisper-cli
+  sudo ln -sf /home/user/tools/bin/whisper-vad-speech-segments /usr/local/bin/whisper-vad-speech-segments
+fi
 
 echo "[5/9] Menyiapkan GTAI-1/flow-mcp + Auto-Patch Arena Sandbox..."
 if [ ! -d /home/user/flow-mcp/.git ]; then
@@ -140,13 +237,17 @@ echo "[7/9] Memasang CLI Bridges, noVNC Web UI, Skills, Recipes & MCP Config..."
 for s in flow-cli flow-tools-cli flow-cookie-import flow-cookie-export flow-scan-qr launch-login-chrome.sh; do
   cp -f "${KIT_DIR}/scripts/${s}" "/home/user/tools/bin/${s}"
   chmod +x "/home/user/tools/bin/${s}"
-  sudo ln -sf "/home/user/tools/bin/${s}" "/usr/local/bin/${s}"
+  [ "$ROOTLESS" = "1" ] || sudo ln -sf "/home/user/tools/bin/${s}" "/usr/local/bin/${s}"
 done
 cp -f "${KIT_DIR}/resume-services.sh" /home/user/flow-mcp/start-services.sh
 chmod +x /home/user/flow-mcp/start-services.sh
 
 rm -rf /home/user/tools/novnc
-cp -rL /usr/share/novnc /home/user/tools/novnc
+if [ -d /usr/share/novnc ]; then
+  cp -rL /usr/share/novnc /home/user/tools/novnc
+else
+  cp -rL "${SYSROOT}/usr/share/novnc" /home/user/tools/novnc
+fi
 cp -f "${KIT_DIR}/config/novnc-index.html" /home/user/tools/novnc/index.html
 cp -f "${KIT_DIR}/config/mcp-config.json" /home/user/flow-mcp/mcp-config.json
 
@@ -241,14 +342,14 @@ if [ "$WITH_WHISPERX" = "1" ] || [ "$WITH_PIPELINE" = "1" ]; then
     unset TMPDIR
   fi
   ln -sf "${WX_VENV}/bin/whisperx" /home/user/tools/bin/whisperx
-  sudo ln -sf "${WX_VENV}/bin/whisperx" /usr/local/bin/whisperx 2>/dev/null || true
+  if [ "$ROOTLESS" = "0" ]; then sudo ln -sf "${WX_VENV}/bin/whisperx" /usr/local/bin/whisperx 2>/dev/null || true; fi
   if whisperx --help >/dev/null 2>&1; then echo "  WhisperX : OK"; else echo "  WhisperX : terpasang (verifikasi --help gagal, cek manual)"; fi
 else
   echo "  WhisperX : DILEWATI (tanpa --with-whisperx / --with-pipeline)"
 fi
 
 echo "=============================================================================="
-echo "BOOTSTRAP SELESAI!"
+echo "BOOTSTRAP SELESAI! (mode: $([ "$ROOTLESS" = "1" ] && echo ROOTLESS || echo sudo))"
 echo "  Node      : $(node -v)"
 echo "  FFmpeg    : $(ffmpeg -version | head -n1 | awk '{print $3}')"
 echo "  Chrome    : $(google-chrome --version 2>/dev/null || chromium --version 2>/dev/null || echo 'chromium (via AGENT-BOOTSTRAP)')"

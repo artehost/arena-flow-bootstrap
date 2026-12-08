@@ -2,6 +2,7 @@
 # Launch untouched Chrome/Chromium on DISPLAY=:99 (without Playwright CDP attachment during login)
 # so Google Sign-In never flags automation sessions.
 set -euo pipefail
+export PATH="/home/user/tools/bin:/usr/local/bin:$PATH"
 
 export DISPLAY="${DISPLAY:-:99}"
 PROFILE_DIR="${FLOW_MCP_HOME:-/home/user/.flow-mcp}/chrome-profile"

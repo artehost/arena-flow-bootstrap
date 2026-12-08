@@ -7,30 +7,32 @@ Dokumen ini adalah SOP eksekusi otomatis bagi **AI Agent Arena.ai** setiap kali 
 ## A. Saat Sesi Baru Dimulai (Fresh Sandbox)
 
 ### Langkah 1 — Jalankan Installer Utama (`bash` tool)
-Jalankan perintah berikut dengan `timeout: 600`:
+Jalankan perintah berikut dengan `timeout: 600` (mode rootless pertama kali bisa sampai `1200` karena unduhan paket besar):
 ```bash
 bash /home/user/arena-flow-bootstrap/bootstrap.sh
 ```
 *(Jika dijalankan dari repo GitHub, clone repo ke `/home/user/arena-flow-bootstrap` terlebih dahulu).*
+
+**Mode ROOTLESS otomatis:** bila `sudo -n true` gagal (sandbox minta password), bootstrap tidak berhenti — semua paket sistem diunduh **tanpa sudo** ke `/home/user/tools/sysroot` lalu dibungkus wrapper di `/home/user/tools/bin` (ffmpeg, Xvfb, x11vnc, websockify, chromium, dll). Lanjutkan Langkah 2 seperti biasa; banner akhir akan menulis `mode: ROOTLESS`.
 
 ### Langkah 2 — Nyalakan 4 Layanan Background (`start_process` tool)
 Penting: Di Arena.ai, hanya port yang bind ke **`0.0.0.0`** yang muncul sebagai **Live Preview** untuk user. Jalankan keempat `start_process` berikut dengan konfigurasi persis ini:
 
 1. **Layar Virtual X11 (`:99`)**:
    - `name`: `Virtual Display :99`
-   - `command`: `Xvfb :99 -screen 0 1920x1080x24 -ac`
+   - `command`: `export PATH="/home/user/tools/bin:/usr/local/bin:$PATH" && Xvfb :99 -screen 0 1920x1080x24 -ac`
 2. **VNC Backend Internal (`127.0.0.1:5900` — WAJIB pakai `-localhost` agar tidak membuat preview kosong)**:
    - `name`: `VNC backend (internal)`
-   - `command`: `x11vnc -display :99 -localhost -rfbport 5900 -forever -shared -nopw -xkb -noshm`
+   - `command`: `export PATH="/home/user/tools/bin:/usr/local/bin:$PATH" && x11vnc -display :99 -localhost -rfbport 5900 -forever -shared -nopw -xkb -noshm`
 3. **Live Preview #1 — Login Google Remote Chrome (`0.0.0.0:6080`)**:
    - `name`: `Login Google (Remote Chrome)`
-   - `command`: `websockify --web=/home/user/tools/novnc 0.0.0.0:6080 127.0.0.1:5900`
+   - `command`: `export PATH="/home/user/tools/bin:/usr/local/bin:$PATH" && websockify --web=/home/user/tools/novnc 0.0.0.0:6080 127.0.0.1:5900`
 4. **Live Preview #2 — Flow Studio (`0.0.0.0:8787`)**:
    - `name`: `Flow Studio`
    - `command`: `export PATH="/home/user/tools/bin:/usr/local/bin:$PATH" && export LD_LIBRARY_PATH="/home/user/tools/lib:/usr/local/lib" && export DISPLAY=":99" && node /home/user/flow-mcp/dist/studio.js`
 5. **Chromium Flow CDP (`127.0.0.1:9333`)**:
    - `name`: `Flow Chrome`
-   - `command`: `export DISPLAY=":99" && chromium --user-data-dir=/home/user/.flow-mcp/chrome-profile --remote-debugging-port=9333 --no-first-run --no-default-browser-check --disable-dev-shm-usage --disable-gpu --window-position=0,0 --window-size=1920,1080 "https://flow.google.com/?hl=en"`
+   - `command`: `export PATH="/home/user/tools/bin:/usr/local/bin:$PATH" && export DISPLAY=":99" && chromium --user-data-dir=/home/user/.flow-mcp/chrome-profile --remote-debugging-port=9333 --no-first-run --no-default-browser-check --disable-dev-shm-usage --disable-gpu --window-position=0,0 --window-size=1920,1080 "https://flow.google.com/?hl=en"`
    - Catatan (per 6 Des 2026): `google-chrome` tidak ada di container — install deb-nya OOM di RAM 2 GB. Pakai **`chromium`**; `FLOW_MCP_CHROME=/usr/bin/chromium` sudah diset di `mcp-config.json` dan `chrome.ts` otomatis mendeteksinya.
 
 ### Langkah 3 — Buka Chrome Murni di `:99` & Cek Apakah User Sekaligus Melampirkan File Cookies
