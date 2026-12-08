@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// Export Google & Flow session cookies from the running Flow Chrome (CDP port 9333)
+// into a JSON file compatible with both Cookie-Editor and flow-cookie-import.
+// Never prints secret cookie values to stdout.
+// Usage:
+//   flow-cookie-export [output-path]
+
+import fs from "node:fs";
+import path from "node:path";
+
+const outPath = path.resolve(process.argv[2] ?? "/home/user/flow-cookies.json");
+const CDP_PORT = Number(process.env.FLOW_MCP_CDP_PORT ?? 9333);
+
+const verRes = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`);
+if (!verRes.ok) {
+  console.error(`Chrome CDP is not reachable on 127.0.0.1:${CDP_PORT}.`);
+  process.exit(1);
+}
+const { webSocketDebuggerUrl } = await verRes.json();
+
+const allCookies = await new Promise((resolve, reject) => {
+  const ws = new WebSocket(webSocketDebuggerUrl);
+  ws.addEventListener("open", () => {
+    ws.send(JSON.stringify({ id: 1, method: "Storage.getCookies", params: {} }));
+  });
+  ws.addEventListener("message", (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    if (msg.id === 1) {
+      ws.close();
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result?.cookies ?? []);
+    }
+  });
+  ws.addEventListener("error", (e) => reject(new Error(`CDP WebSocket error: ${e.message ?? e}`)));
+});
+
+const ALLOWED_DOMAINS = /(^|\.)(google\.com|labs\.google|googleusercontent\.com)$/i;
+
+const filtered = allCookies
+  .filter((c) => ALLOWED_DOMAINS.test(c.domain ?? ""))
+  .map((c) => ({
+    name: c.name,
+    value: c.value,
+    domain: c.domain,
+    hostOnly: !String(c.domain).startsWith("."),
+    path: c.path,
+    secure: Boolean(c.secure),
+    httpOnly: Boolean(c.httpOnly),
+    sameSite:
+      c.sameSite === "None"
+        ? "no_restriction"
+        : c.sameSite === "Lax"
+          ? "lax"
+          : c.sameSite === "Strict"
+            ? "strict"
+            : "unspecified",
+    session: Boolean(c.session),
+    ...(c.expires && c.expires > 0 ? { expirationDate: c.expires } : {}),
+  }));
+
+fs.writeFileSync(outPath, JSON.stringify(filtered, null, 2), { mode: 0o600 });
+
+const byDomain = {};
+for (const c of filtered) {
+  byDomain[c.domain] = (byDomain[c.domain] ?? 0) + 1;
+}
+console.log(`Saved ${filtered.length} Google/Flow cookies to ${outPath}`);
+console.log("Domains included:", byDomain);

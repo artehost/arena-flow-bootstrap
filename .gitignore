@@ -1,0 +1,16 @@
+# Sensitif: JANGAN PERNAH commit sesi login, cookies, atau API key!
+chrome-profile/
+.flow-mcp/
+*cookie*.json
+*cookie*.txt
+cookies.*
+gemini-key
+token
+.env
+.env.*
+
+# Build & cache lokal
+node_modules/
+dist/
+*.log
+.DS_Store

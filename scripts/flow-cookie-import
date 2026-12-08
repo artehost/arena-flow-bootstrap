@@ -1,0 +1,198 @@
+#!/usr/bin/env node
+// Inject Google / Flow session cookies (Cookie-Editor JSON, Playwright JSON, or Netscape cookies.txt)
+// into the dedicated Flow Chrome instance over CDP port 9333.
+// Supports both fresh login AND seamless mid-session account switching (clears previous account cookies
+// & Flow origin storage before injecting the new account, closes stale secondary tabs, and navigates to Flow).
+//
+// Usage:
+//   flow-cookie-import <cookies.json|cookies.txt> [--shred] [--keep-existing]
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+const args = process.argv.slice(2);
+const fileArg = args.find((a) => !a.startsWith("-"));
+const shred = args.includes("--shred");
+const keepExisting = args.includes("--keep-existing");
+const CDP_PORT = Number(process.env.FLOW_MCP_CDP_PORT ?? 9333);
+
+if (!fileArg || args.includes("-h") || args.includes("--help")) {
+  console.log("Usage: flow-cookie-import <path-to-cookies.json|cookies.txt> [--shred] [--keep-existing]");
+  console.log("  --shred           Securely overwrite and delete the input cookie file right after import.");
+  console.log("  --keep-existing   Do not clear previous browser cookies before importing (default: clean switch).");
+  process.exit(0);
+}
+
+const resolved = path.resolve(fileArg);
+if (!fs.existsSync(resolved)) {
+  console.error(`File not found: ${resolved}`);
+  process.exit(1);
+}
+
+const raw = fs.readFileSync(resolved, "utf8").trim();
+
+function mapSameSite(val) {
+  if (!val) return undefined;
+  const s = String(val).toLowerCase();
+  if (s === "no_restriction" || s === "none") return "None";
+  if (s === "lax") return "Lax";
+  if (s === "strict") return "Strict";
+  return undefined;
+}
+
+function parseCookies(content) {
+  if (content.startsWith("[") || content.startsWith("{")) {
+    const parsed = JSON.parse(content);
+    const arr = Array.isArray(parsed) ? parsed : parsed.cookies ?? [];
+    return arr
+      .filter((c) => c && c.name && c.domain)
+      .map((c) => {
+        const rawDomain = String(c.domain).trim();
+        const name = String(c.name);
+        const cookiePath = String(c.path ?? "/");
+        const isHostOnly =
+          name.startsWith("__Host-") ||
+          c.hostOnly === true ||
+          !rawDomain.startsWith(".");
+        const cleanHost = rawDomain.replace(/^\.+/, "");
+        const isSecure = name.startsWith("__Host-") || name.startsWith("__Secure-") || Boolean(c.secure);
+        const cookie = {
+          name,
+          value: String(c.value ?? ""),
+          path: name.startsWith("__Host-") ? "/" : cookiePath,
+          secure: isSecure,
+          httpOnly: Boolean(c.httpOnly),
+        };
+        if (isHostOnly) {
+          cookie.url = `${isSecure ? "https" : "http"}://${cleanHost}${cookie.path}`;
+        } else {
+          cookie.domain = rawDomain;
+        }
+        const ss = mapSameSite(c.sameSite);
+        if (ss) cookie.sameSite = ss;
+        const exp = c.expirationDate ?? c.expires;
+        if (typeof exp === "number" && exp > 0 && !c.session && exp !== -1) {
+          cookie.expires = exp;
+        }
+        return cookie;
+      });
+  }
+  // Netscape cookies.txt fallback
+  return content
+    .split(/\r?\n/)
+    .filter((l) => l && !l.startsWith("#"))
+    .map((line) => {
+      const parts = line.split("\t");
+      if (parts.length < 7) return null;
+      const [domain, , cPath, secureStr, expStr, name, value] = parts;
+      const exp = Number(expStr);
+      return {
+        name,
+        value,
+        domain,
+        path: cPath || "/",
+        secure: secureStr.toUpperCase() === "TRUE",
+        ...(exp > 0 ? { expires: exp } : {}),
+      };
+    })
+    .filter(Boolean);
+}
+
+const cookies = parseCookies(raw);
+if (cookies.length === 0) {
+  console.error("No valid cookies found in file.");
+  process.exit(1);
+}
+
+const verRes = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`);
+if (!verRes.ok) {
+  console.error(`Chrome CDP is not reachable on 127.0.0.1:${CDP_PORT}. Run launch-login-chrome.sh first.`);
+  process.exit(1);
+}
+const { webSocketDebuggerUrl } = await verRes.json();
+
+await new Promise((resolve, reject) => {
+  const ws = new WebSocket(webSocketDebuggerUrl);
+  let nextId = 1;
+  const pending = new Map();
+
+  const call = (method, params = {}) =>
+    new Promise((ok, fail) => {
+      const id = nextId++;
+      pending.set(id, { ok, fail });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+
+  ws.addEventListener("message", (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { ok, fail } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) fail(new Error(msg.error.message));
+      else ok(msg.result);
+    }
+  });
+
+  ws.addEventListener("error", (e) => reject(new Error(`CDP WebSocket error: ${e.message ?? e}`)));
+
+  ws.addEventListener("open", async () => {
+    try {
+      // 1. Clean existing cookies & origin storage unless --keep-existing is requested
+      //    Prevents session collision when switching from Account A to Account B!
+      if (!keepExisting) {
+        await call("Storage.clearCookies").catch(() => {});
+        for (const origin of ["https://flow.google.com", "https://accounts.google.com", "https://labs.google"]) {
+          await call("Storage.clearDataForOrigin", {
+            origin,
+            storageTypes: "local_storage,session_storage,indexeddb",
+          }).catch(() => {});
+        }
+      }
+
+      // 2. Inject new account cookies
+      await call("Storage.setCookies", { cookies });
+
+      // 3. Close any extra tabs (e.g., old account's Tab #2 Tools or stale project URLs) and navigate Tab #1 to Flow root
+      const listRes = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`);
+      const targets = (await listRes.json()).filter((t) => t.type === "page");
+      const [firstPage, ...extraPages] = targets;
+
+      for (const extra of extraPages) {
+        await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${extra.id}`).catch(() => {});
+      }
+
+      if (firstPage) {
+        const { sessionId } = await call("Target.attachToTarget", {
+          targetId: firstPage.id,
+          flatten: true,
+        });
+        ws.send(
+          JSON.stringify({
+            id: nextId++,
+            sessionId,
+            method: "Page.navigate",
+            params: { url: "https://flow.google.com/?hl=en" },
+          })
+        );
+        await new Promise((r) => setTimeout(r, 2500));
+      }
+      ws.close();
+      resolve(undefined);
+    } catch (err) {
+      ws.close();
+      reject(err);
+    }
+  });
+});
+
+if (shred) {
+  const size = fs.statSync(resolved).size;
+  fs.writeFileSync(resolved, crypto.randomBytes(Math.max(size, 64)));
+  fs.unlinkSync(resolved);
+  console.log(`Shredded and removed cookie file: ${resolved}`);
+}
+
+console.log(
+  `Imported ${cookies.length} cookies (${keepExisting ? "merged" : "clean account switch"}) and navigated Tab #1 to https://flow.google.com/?hl=en.`
+);

@@ -1,0 +1,86 @@
+#!/usr/bin/env node
+// CLI wrapper for calling flow-tools-mcp (Sidecar MCP for Google Flow Tools tab) inside the Arena workspace.
+// Speaks MCP JSON-RPC 2.0 over stdio to /home/user/flow-tools-mcp/dist/index.js.
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+
+const rawTool = process.argv[2];
+if (!rawTool || rawTool === "-h" || rawTool === "--help") {
+  console.log("Usage: flow-tools-cli <tool_name|list> ['{\"json\":\"args\"}']");
+  console.log("Examples:");
+  console.log("  flow-tools-cli list");
+  console.log("  flow-tools-cli flow_tools_recipe_list");
+  console.log("  flow-tools-cli flow_tools_open '{\"tool_name\":\"Scene Explorer\"}'");
+  console.log("  flow-tools-cli flow_tools_inspect");
+  console.log("  flow-tools-cli flow_tools_act '{\"steps\":[...]}'");
+  process.exit(0);
+}
+
+const toolName = rawTool === "list" ? "list" : rawTool.startsWith("flow_tools_") ? rawTool : `flow_tools_${rawTool}`;
+let args = {};
+if (process.argv[3]) {
+  try {
+    args = JSON.parse(process.argv[3]);
+  } catch (err) {
+    console.error("Invalid JSON argument:", err.message);
+    process.exit(1);
+  }
+}
+
+const child = spawn(process.execPath, ["/home/user/flow-tools-mcp/dist/index.js"], {
+  stdio: ["pipe", "pipe", "inherit"],
+  env: {
+    ...process.env,
+    FLOW_MCP_OUTPUT: process.env.FLOW_MCP_OUTPUT ?? "/home/user/flow-mcp-out",
+  },
+});
+
+const rl = createInterface({ input: child.stdout });
+const send = (msg) => child.stdin.write(JSON.stringify(msg) + "\n");
+
+send({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2024-11-05",
+    capabilities: {},
+    clientInfo: { name: "arena-flow-tools-cli", version: "1.0.0" },
+  },
+});
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (msg.id === 1) {
+    send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    if (toolName === "list") {
+      send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+    } else {
+      send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: toolName, arguments: args } });
+    }
+  } else if (msg.id === 2) {
+    if (msg.error) {
+      console.error(JSON.stringify(msg.error, null, 2));
+      child.kill();
+      process.exit(1);
+    }
+    if (toolName === "list") {
+      console.log(JSON.stringify(msg.result.tools.map((t) => ({ name: t.name, description: t.description })), null, 2));
+    } else {
+      const texts = (msg.result?.content ?? []).map((c) => c.text).join("\n");
+      console.log(texts);
+      if (msg.result?.isError) {
+        child.kill();
+        process.exit(1);
+      }
+    }
+    child.kill();
+    process.exit(0);
+  }
+});
