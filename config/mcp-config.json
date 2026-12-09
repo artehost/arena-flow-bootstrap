@@ -7,6 +7,7 @@
         "PATH": "/home/user/tools/bin:/usr/local/bin:/usr/bin:/bin",
         "LD_LIBRARY_PATH": "/home/user/tools/lib:/usr/local/lib",
         "DISPLAY": ":99",
+        "FLOW_MCP_CHROME": "__FLOW_MCP_CHROME__",
         "FLOW_MCP_OUTPUT": "/home/user/flow-mcp-out"
       }
     },
@@ -16,6 +17,7 @@
       "env": {
         "PATH": "/home/user/tools/bin:/usr/local/bin:/usr/bin:/bin",
         "DISPLAY": ":99",
+        "FLOW_MCP_CHROME": "__FLOW_MCP_CHROME__",
         "FLOW_MCP_CDP_PORT": "9333",
         "FLOW_MCP_HOME": "/home/user/.flow-mcp",
         "FLOW_MCP_OUTPUT": "/home/user/flow-mcp-out"

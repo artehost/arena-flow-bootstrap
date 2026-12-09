@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Arena.ai End-to-End Bootstrap — Google Flow Full Ecosystem
+# Arena.ai End-to-End Bootstrap — Google Flow Full Ecosystem (kit v1.3)
 # Installs & configures:
 #   - Node.js v22.23.5 LTS (global PATH)
 #   - FFmpeg, FFprobe, Google Chrome, Xvfb, x11vnc, noVNC/websockify, zbar-tools
@@ -102,7 +102,9 @@ if [ "$ROOTLESS" = "1" ]; then
   command -v websockify >/dev/null 2>&1 || R_PKGS+=(websockify)
   command -v zbarimg >/dev/null 2>&1 || R_PKGS+=(zbar-tools)
   command -v unzip >/dev/null 2>&1 || R_PKGS+=(unzip)
-  [ -d /usr/share/novnc ] || R_PKGS+=(novnc)
+  command -v openbox >/dev/null 2>&1 || R_PKGS+=(openbox)
+  command -v xdotool >/dev/null 2>&1 || R_PKGS+=(xdotool)
+  [ -f /usr/share/novnc/vnc.html ] || R_PKGS+=(novnc)
   [ -d /usr/share/fonts ] || R_PKGS+=(fontconfig fonts-dejavu-core fonts-liberation)
   if [ "${#R_PKGS[@]}" -gt 0 ]; then rootless_install "${R_PKGS[@]}"; fi
   rootless_wrapper ffmpeg usr/bin/ffmpeg
@@ -112,19 +114,31 @@ if [ "$ROOTLESS" = "1" ]; then
   rootless_wrapper websockify usr/bin/websockify
   rootless_wrapper zbarimg usr/bin/zbarimg
   rootless_wrapper unzip usr/bin/unzip
+  rootless_wrapper openbox usr/bin/openbox || true
+  rootless_wrapper xdotool usr/bin/xdotool || true
   rootless_fonts_conf
 else
   NEED_APT=()
   command -v ffmpeg >/dev/null 2>&1     || NEED_APT+=(ffmpeg)
   command -v Xvfb >/dev/null 2>&1       || NEED_APT+=(xvfb)
   command -v x11vnc >/dev/null 2>&1     || NEED_APT+=(x11vnc)
-  command -v websockify >/dev/null 2>&1 || NEED_APT+=(novnc websockify)
+  command -v websockify >/dev/null 2>&1 || NEED_APT+=(websockify)
+  [ -f /usr/share/novnc/vnc.html ]      || NEED_APT+=(novnc)
+  command -v openbox >/dev/null 2>&1    || NEED_APT+=(openbox)
+  command -v xdotool >/dev/null 2>&1    || NEED_APT+=(xdotool)
   command -v zbarimg >/dev/null 2>&1    || NEED_APT+=(zbar-tools)
   command -v unzip >/dev/null 2>&1      || NEED_APT+=(unzip)
   if [ "${#NEED_APT[@]}" -gt 0 ]; then
     sudo apt-get update -qq
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${NEED_APT[@]}"
   fi
+fi
+
+# Swap 2 GB (hanya mode sudo): RAM 2 GB tanpa swap -> tab Chrome "Target crashed" / render OOM-killed.
+# /swapfile ada di luar /home/user -> hilang saat reboot; resume-services.sh mengaktifkannya lagi.
+if [ "$ROOTLESS" = "0" ] && [ "$(awk 'NR>1' /proc/swaps | wc -l)" -eq 0 ]; then
+  { [ -f /swapfile ] || { sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile >/dev/null; }; } \
+    && sudo swapon /swapfile && echo "      Swap 2 GB aktif" || echo "      (swap gagal dibuat — lanjut tanpa swap)"
 fi
 
 echo "[2/9] Memasang & mengaktifkan Node.js ${NODE_VER}..."
@@ -156,6 +170,12 @@ if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/nul
     fi
   fi
 fi
+
+CHROME_BIN="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+# wrapper rootless dipakai apa adanya (menyuntik LD_LIBRARY_PATH + --no-sandbox)
+[ -x /home/user/tools/bin/chromium ] && CHROME_BIN="/home/user/tools/bin/chromium"
+echo "      FLOW_MCP_CHROME=${CHROME_BIN:-<tidak ditemukan>}"
+mkdir -p /home/user/.flow-mcp && printf "%s" "${CHROME_BIN}" > /home/user/.flow-mcp/chrome-path
 
 echo "[4/9] Memasang Whisper (prebuilt Linux x64 instan)..."
 if [ -f "${KIT_DIR}/prebuilt/linux-x64/bin/whisper-cli.bin" ] && [ "$(uname -m)" = "x86_64" ]; then
@@ -234,7 +254,7 @@ fi
 rm -rf /home/user/flow-tools-mcp/compiled && cp -r /home/user/flow-tools-mcp/dist /home/user/flow-tools-mcp/compiled
 
 echo "[7/9] Memasang CLI Bridges, noVNC Web UI, Skills, Recipes & MCP Config..."
-for s in flow-cli flow-tools-cli flow-cookie-import flow-cookie-export flow-scan-qr launch-login-chrome.sh; do
+for s in flow-cli flow-tools-cli flow-cookie-import flow-cookie-export flow-scan-qr launch-login-chrome.sh start-desktop.sh start-tunnel.sh; do
   cp -f "${KIT_DIR}/scripts/${s}" "/home/user/tools/bin/${s}"
   chmod +x "/home/user/tools/bin/${s}"
   [ "$ROOTLESS" = "1" ] || sudo ln -sf "/home/user/tools/bin/${s}" "/usr/local/bin/${s}"
@@ -249,7 +269,7 @@ else
   cp -rL "${SYSROOT}/usr/share/novnc" /home/user/tools/novnc
 fi
 cp -f "${KIT_DIR}/config/novnc-index.html" /home/user/tools/novnc/index.html
-cp -f "${KIT_DIR}/config/mcp-config.json" /home/user/flow-mcp/mcp-config.json
+sed "s#__FLOW_MCP_CHROME__#${CHROME_BIN}#g" "${KIT_DIR}/config/mcp-config.json" > /home/user/flow-mcp/mcp-config.json
 
 cp -r "${KIT_DIR}/skills/"* /home/user/skills/
 mkdir -p /home/user/.claude/skills/google-flow
@@ -267,19 +287,26 @@ fi
 echo "[8/9] Menyimpan variabel lingkungan ke ~/.bashrc & ~/.profile..."
 for rc in /home/user/.bashrc /home/user/.profile; do
   touch "$rc"
-  grep -q "tools/bin" "$rc" || cat >> "$rc" <<'EOF'
-
-# Arena Google Flow Ecosystem
-export PATH="/home/user/tools/bin:/usr/local/bin:$PATH"
-export LD_LIBRARY_PATH="/home/user/tools/lib:/usr/local/lib:${LD_LIBRARY_PATH:-}"
-export DISPLAY="${DISPLAY:-:99}"
-export FLOW_MCP_OUTPUT="/home/user/flow-mcp-out"
-EOF
+  # buang blok v1.0–v1.2 (tanpa penanda akhir) & blok bertanda lama, lalu tulis ulang — env selalu terbaru
+  sed -i '/^# Arena Google Flow Ecosystem$/,/^export FLOW_MCP_OUTPUT=.*$/d; /^# >>> arena-flow >>>$/,/^# <<< arena-flow <<<$/d' "$rc"
+  {
+    echo '# >>> arena-flow >>>'
+    echo 'export PATH="/home/user/tools/bin:/usr/local/bin:$PATH"'
+    echo 'export LD_LIBRARY_PATH="/home/user/tools/lib:/usr/local/lib:${LD_LIBRARY_PATH:-}"'
+    echo 'export DISPLAY="${DISPLAY:-:99}"'
+    echo 'export FLOW_MCP_OUTPUT="/home/user/flow-mcp-out"'
+    echo "export FLOW_MCP_CHROME=\"${CHROME_BIN}\""
+    echo '# <<< arena-flow <<<'
+  } >> "$rc"
 done
 
 echo "[9/9] Komponen opsional pipeline AI-Video (Remotion + WhisperX)..."
 if [ "$WITH_REMOTION" = "1" ] || [ "$WITH_PIPELINE" = "1" ]; then
   REMOTION_DIR="/home/user/remotion"
+  # migrasi scaffold v1.0–v1.2 yang rusak (mengimpor `Text`, yang tidak diekspor paket remotion)
+  if [ -f "${REMOTION_DIR}/src/Main.js" ] && grep -q "AbsoluteFill, Text" "${REMOTION_DIR}/src/Main.js"; then
+    rm -f "${REMOTION_DIR}/src/index.js" "${REMOTION_DIR}/src/Root.js" "${REMOTION_DIR}/src/Main.js" "${REMOTION_DIR}/package.json"
+  fi
   if [ ! -f "${REMOTION_DIR}/package.json" ]; then
     mkdir -p "${REMOTION_DIR}/src" "${REMOTION_DIR}/public"
     cat > "${REMOTION_DIR}/package.json" <<'EOF'
@@ -296,12 +323,12 @@ if [ "$WITH_REMOTION" = "1" ] || [ "$WITH_PIPELINE" = "1" ]; then
   }
 }
 EOF
-    cat > "${REMOTION_DIR}/src/index.js" <<'EOF'
+    cat > "${REMOTION_DIR}/src/index.jsx" <<'EOF'
 import { registerRoot } from "remotion";
 import { RemotionRoot } from "./Root";
 registerRoot(RemotionRoot);
 EOF
-    cat > "${REMOTION_DIR}/src/Root.js" <<'EOF'
+    cat > "${REMOTION_DIR}/src/Root.jsx" <<'EOF'
 import React from "react";
 import { Composition } from "remotion";
 import { Main } from "./Main";
@@ -309,14 +336,14 @@ export const RemotionRoot = () => (
   <Composition id="Main" component={Main} durationInFrames={600} fps={30} width={1920} height={1080} />
 );
 EOF
-    cat > "${REMOTION_DIR}/src/Main.js" <<'EOF'
+    cat > "${REMOTION_DIR}/src/Main.jsx" <<'EOF'
 import React from "react";
-import { AbsoluteFill, Text } from "remotion";
+import { AbsoluteFill } from "remotion";
 export const Main = () => (
   <AbsoluteFill style={{ backgroundColor: "#111111", justifyContent: "center", alignItems: "center" }}>
-    <Text style={{ color: "#EFECE1", fontFamily: "sans-serif", fontSize: 96, fontWeight: 800 }}>
+    <div style={{ color: "#EFECE1", fontFamily: "sans-serif", fontSize: 96, fontWeight: 800 }}>
       REMOTION OK
-    </Text>
+    </div>
   </AbsoluteFill>
 );
 EOF
@@ -349,12 +376,15 @@ else
 fi
 
 echo "=============================================================================="
-echo "BOOTSTRAP SELESAI! (mode: $([ "$ROOTLESS" = "1" ] && echo ROOTLESS || echo sudo))"
+echo "BOOTSTRAP SELESAI! kit v1.3 (mode: $([ "$ROOTLESS" = "1" ] && echo ROOTLESS || echo sudo))"
+echo "LANGKAH BERIKUT (agent): start_process -> bash /home/user/tools/bin/start-desktop.sh  (AGENT-BOOTSTRAP.md A2)"
 echo "  Node      : $(node -v)"
 echo "  FFmpeg    : $(ffmpeg -version | head -n1 | awk '{print $3}')"
 echo "  Chrome    : $(google-chrome --version 2>/dev/null || chromium --version 2>/dev/null || echo 'chromium (via AGENT-BOOTSTRAP)')"
 echo "  Whisper   : $(whisper-cli --help 2>&1 | grep -m1 'usage:')"
 echo "  Tools CLI : flow-cli (22 tools) + flow-tools-cli (9 tools)"
+echo "  Desktop   : start-desktop.sh (Xvfb :99 + openbox + x11vnc + websockify heartbeat) · cadangan: start-tunnel.sh"
+echo "  Swap      : $(awk 'NR>1{s+=$3}END{print (s?int(s/1024)" MB":"tidak ada")}' /proc/swaps)"
 echo "  Remotion  : $([ -d /home/user/remotion/node_modules ] && echo terpasang || echo 'opsional (--with-remotion)')"
 echo "  WhisperX  : $([ -x /home/user/tools/bin/whisperx ] && echo terpasang || echo 'opsional (--with-whisperx)')"
 echo "=============================================================================="

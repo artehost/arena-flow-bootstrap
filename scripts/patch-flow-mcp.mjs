@@ -4,6 +4,7 @@
 // 1) 0.0.0.0:8787 bind + *.e2b.app Live Preview host allowlist + HEAD / health checks (src/server.ts)
 // 2) Skipping xdg-open on headless/virtual-display Linux so Studio doesn't cover Flow Chrome on :99 (src/studio.ts)
 // 3) Container-safe Chrome launch flags: --disable-dev-shm-usage and 1920x1080 window sizing (src/chrome.ts)
+//    v1.3: + --password-store=basic, --hide-crash-restore-bubble, + jalur Chromium Linux di CHROME_PATHS
 
 import fs from "node:fs";
 import path from "node:path";
@@ -80,9 +81,28 @@ patchFile("src/studio.ts", (src) => {
 
 // 3. Patch src/chrome.ts
 patchFile("src/chrome.ts", (src) => {
-  if (src.includes("--disable-dev-shm-usage")) return src;
-  return src.replace(
-    `"--no-default-browser-check",`,
-    `"--no-default-browser-check",\n      "--disable-dev-shm-usage",\n      "--window-position=0,0",\n      "--window-size=1920,1080",`
-  );
+  let out = src;
+  // 3a. Flag container-safe
+  if (!out.includes("--disable-dev-shm-usage")) {
+    out = out.replace(
+      `"--no-default-browser-check",`,
+      `"--no-default-browser-check",\n      "--disable-dev-shm-usage",\n      "--window-position=0,0",\n      "--window-size=1920,1080",`
+    );
+  }
+  // 3b. (v1.3) Flag anti-dialog modal yang bisa "mengunci" klik/ketik user di noVNC
+  if (!out.includes("--password-store=basic")) {
+    out = out.replace(
+      `"--disable-dev-shm-usage",`,
+      `"--disable-dev-shm-usage",\n      "--password-store=basic",\n      "--hide-crash-restore-bubble",`
+    );
+  }
+  // 3c. (v1.3) Kenali Chromium Linux: upstream hanya mencari /usr/bin/google-chrome -> "Google Chrome not found"
+  //     bila FLOW_MCP_CHROME tidak di-set (Studio dijalankan tanpa env itu).
+  if (!out.includes(`"/usr/bin/chromium"`)) {
+    out = out.replace(
+      `"/usr/bin/google-chrome",`,
+      `"/usr/bin/google-chrome",\n  "/home/user/tools/bin/chromium",\n  "/usr/bin/chromium",\n  "/usr/bin/chromium-browser",`
+    );
+  }
+  return out;
 });
